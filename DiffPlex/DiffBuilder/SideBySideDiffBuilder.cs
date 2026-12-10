@@ -268,10 +268,21 @@ namespace DiffPlex.DiffBuilder
             }
 
             var best = new int[rowCount + 1, pairCount + 1];
+            for (int column = 0; column < pairCount; column++)
+            {
+                best[rowCount, column] = int.MinValue;
+            }
+
             for (int row = rowCount - 1; row >= 0; row--)
             {
                 for (int column = pairCount - 1; column >= 0; column--)
                 {
+                    if (rowCount - row < pairCount - column)
+                    {
+                        best[row, column] = int.MinValue;
+                        continue;
+                    }
+
                     int skip = best[row + 1, column];
                     int pair = scores[row, column] + best[row + 1, column + 1];
                     best[row, column] = Math.Max(skip, pair);

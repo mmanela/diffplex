@@ -300,6 +300,21 @@ namespace Facts.DiffPlex
             }
 
             [Fact]
+            public void Will_preserve_a_word_shared_after_insertions()
+            {
+                var model = SideBySideDiffBuilder.Diff(
+                    "The blue aircraft shall, as soon as",
+                    "The aircraft of WW2 era shall, as soon as");
+
+                var oldAircraft = model.OldText.Lines[0].SubPieces.Find(piece => piece.Text == "aircraft");
+                Assert.NotNull(oldAircraft);
+                Assert.Equal(ChangeType.Unchanged, oldAircraft.Type);
+                var newAircraft = model.NewText.Lines[0].SubPieces.Find(piece => piece.Text == "aircraft");
+                Assert.NotNull(newAircraft);
+                Assert.Equal(ChangeType.Unchanged, newAircraft.Type);
+            }
+
+            [Fact]
             public void Will_build_diffModel_for_partially_different_lines()
             {
                 string textOld = "m is h";

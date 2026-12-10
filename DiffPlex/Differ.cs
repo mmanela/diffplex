@@ -7,6 +7,9 @@ namespace DiffPlex
 {
     public class Differ : IDiffer
     {
+        // Bound the exact alignment fallback so larger diffs keep the existing algorithm's complexity.
+        private const int MaxLcsCells = 128;
+
         /// <summary>
         /// Gets the default singleton instance of differ instance.
         /// </summary>
@@ -267,7 +270,7 @@ namespace DiffPlex
             int MAX = M + N + 1;
             var forwardDiagonal = new int[MAX + 1];
             var reverseDiagonal = new int[MAX + 1];
-            BuildModificationData(A, 0, N, B, 0, M, forwardDiagonal, reverseDiagonal);
+            BuildModificationData(A, 0, N, B, 0, M, forwardDiagonal, reverseDiagonal, allowLcs: true);
         }
 
         private static void BuildModificationData
@@ -278,7 +281,8 @@ namespace DiffPlex
              int startB,
              int endB,
              int[] forwardDiagonal,
-             int[] reverseDiagonal)
+             int[] reverseDiagonal,
+             bool allowLcs)
         {
             while (startA < endA && startB < endB && A.HashedPieces[startA].Equals(B.HashedPieces[startB]))
             {
@@ -295,6 +299,12 @@ namespace DiffPlex
             int bLength = endB - startB;
             if (aLength > 0 && bLength > 0)
             {
+                if (allowLcs && (long)aLength * bLength <= MaxLcsCells)
+                {
+                    BuildModificationDataWithLcs(A, startA, endA, B, startB, endB);
+                    return;
+                }
+
                 EditLengthResult res = CalculateEditLength(A.HashedPieces, startA, endA, B.HashedPieces, startB, endB, forwardDiagonal, reverseDiagonal);
                 if (res.EditLength <= 0) return;
 
@@ -307,9 +317,9 @@ namespace DiffPlex
                 else if (res.LastEdit == Edit.InsertUp && res.EndY < endB)
                     B.Modifications[res.EndY++] = true;
 
-                BuildModificationData(A, startA, res.StartX, B, startB, res.StartY, forwardDiagonal, reverseDiagonal);
+                BuildModificationData(A, startA, res.StartX, B, startB, res.StartY, forwardDiagonal, reverseDiagonal, allowLcs: false);
 
-                BuildModificationData(A, res.EndX, endA, B, res.EndY, endB, forwardDiagonal, reverseDiagonal);
+                BuildModificationData(A, res.EndX, endA, B, res.EndY, endB, forwardDiagonal, reverseDiagonal, allowLcs: false);
             }
             else if (aLength > 0)
             {
@@ -320,6 +330,52 @@ namespace DiffPlex
             {
                 for (int i = startB; i < endB; i++)
                     B.Modifications[i] = true;
+            }
+        }
+
+        private static void BuildModificationDataWithLcs(ModificationData A, int startA, int endA, ModificationData B, int startB, int endB)
+        {
+            int aLength = endA - startA;
+            int bLength = endB - startB;
+            var lengths = new int[aLength + 1, bLength + 1];
+
+            for (int i = aLength - 1; i >= 0; i--)
+            {
+                for (int j = bLength - 1; j >= 0; j--)
+                {
+                    lengths[i, j] = A.HashedPieces[startA + i] == B.HashedPieces[startB + j]
+                        ? lengths[i + 1, j + 1] + 1
+                        : Math.Max(lengths[i + 1, j], lengths[i, j + 1]);
+                }
+            }
+
+            int aPos = 0;
+            int bPos = 0;
+            while (aPos < aLength && bPos < bLength)
+            {
+                if (A.HashedPieces[startA + aPos] == B.HashedPieces[startB + bPos])
+                {
+                    aPos++;
+                    bPos++;
+                }
+                else if (lengths[aPos + 1, bPos] >= lengths[aPos, bPos + 1])
+                {
+                    A.Modifications[startA + aPos++] = true;
+                }
+                else
+                {
+                    B.Modifications[startB + bPos++] = true;
+                }
+            }
+
+            for (; aPos < aLength; aPos++)
+            {
+                A.Modifications[startA + aPos] = true;
+            }
+
+            for (; bPos < bLength; bPos++)
+            {
+                B.Modifications[startB + bPos] = true;
             }
         }
 

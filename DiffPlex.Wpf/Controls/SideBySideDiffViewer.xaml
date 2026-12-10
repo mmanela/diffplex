@@ -12,7 +12,7 @@
             <ColumnDefinition x:Name="RightColumn"/>
         </Grid.ColumnDefinitions>
         <local:InternalLinesViewer x:Name="LeftContentPanel" ScrollChanged="LeftContentPanel_ScrollChanged" />
-        <GridSplitter x:Name="Splitter" Width="5" />
+        <GridSplitter x:Name="Splitter" Width="5" HorizontalAlignment="Right" />
         <local:InternalLinesViewer x:Name="RightContentPanel" ScrollChanged="RightContentPanel_ScrollChanged" Grid.Column="1" />
     </Grid>
 </UserControl>

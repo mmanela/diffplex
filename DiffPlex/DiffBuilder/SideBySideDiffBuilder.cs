@@ -9,6 +9,8 @@ namespace DiffPlex.DiffBuilder
 {
     public class SideBySideDiffBuilder : ISideBySideDiffBuilder
     {
+        private const int MaxLineAlignmentCells = 128;
+
         private readonly IDiffer differ;
         private readonly IChunker lineChunker;
         private readonly IChunker wordChunker;
@@ -140,6 +142,12 @@ namespace DiffPlex.DiffBuilder
                     bPos++;
                 }
 
+                if (subPieceBuilder != null
+                    && TryAlignChangedLines(diffResult, oldPieces, newPieces, diffBlock, subPieceBuilder, ignoreWhiteSpace, ignoreCase, ref aPos, ref bPos))
+                {
+                    continue;
+                }
+
                 int i = 0;
                 for (; i < Math.Min(diffBlock.DeleteCountA, diffBlock.InsertCountB); i++)
                 {
@@ -198,6 +206,150 @@ namespace DiffPlex.DiffBuilder
             }
 
             return ChangeType.Unchanged;
+        }
+
+        private static bool TryAlignChangedLines(
+            DiffResult diffResult,
+            List<DiffPiece> oldPieces,
+            List<DiffPiece> newPieces,
+            DiffBlock diffBlock,
+            PieceBuilder subPieceBuilder,
+            bool ignoreWhiteSpace,
+            bool ignoreCase,
+            ref int aPos,
+            ref int bPos)
+        {
+            int deleteCount = diffBlock.DeleteCountA;
+            int insertCount = diffBlock.InsertCountB;
+            if (deleteCount == insertCount
+                || (long)deleteCount * insertCount > MaxLineAlignmentCells)
+            {
+                return false;
+            }
+
+            var candidates = new (DiffPiece OldPiece, DiffPiece NewPiece, int Similarity)[deleteCount, insertCount];
+            for (int i = 0; i < deleteCount; i++)
+            {
+                for (int j = 0; j < insertCount; j++)
+                {
+                    var oldPiece = new DiffPiece(diffResult.PiecesOld[diffBlock.DeleteStartA + i], ChangeType.Deleted, aPos + i + 1);
+                    var newPiece = new DiffPiece(diffResult.PiecesNew[diffBlock.InsertStartB + j], ChangeType.Inserted, bPos + j + 1);
+                    var summary = subPieceBuilder(oldPiece.Text, newPiece.Text, oldPiece.SubPieces, newPiece.SubPieces, ignoreWhiteSpace, ignoreCase);
+                    oldPiece.Type = newPiece.Type = summary;
+                    int similarity = 0;
+                    foreach (var piece in oldPiece.SubPieces)
+                    {
+                        if (piece.Type == ChangeType.Unchanged)
+                        {
+                            similarity += piece.Text?.Length ?? 0;
+                        }
+                    }
+
+                    candidates[i, j] = (oldPiece, newPiece, similarity);
+                }
+            }
+
+            bool hasExtraOld = deleteCount > insertCount;
+            int rowCount = hasExtraOld ? deleteCount : insertCount;
+            int pairCount = Math.Min(deleteCount, insertCount);
+            var scores = new int[rowCount, pairCount];
+            int baselineScore = 0;
+            for (int row = 0; row < rowCount; row++)
+            {
+                for (int column = 0; column < pairCount; column++)
+                {
+                    var candidate = hasExtraOld ? candidates[row, column] : candidates[column, row];
+                    scores[row, column] = candidate.Similarity;
+                    if (row == column)
+                    {
+                        baselineScore += candidate.Similarity;
+                    }
+                }
+            }
+
+            var best = new int[rowCount + 1, pairCount + 1];
+            for (int row = rowCount - 1; row >= 0; row--)
+            {
+                for (int column = pairCount - 1; column >= 0; column--)
+                {
+                    int skip = best[row + 1, column];
+                    int pair = scores[row, column] + best[row + 1, column + 1];
+                    best[row, column] = Math.Max(skip, pair);
+                }
+            }
+
+            if (best[0, 0] <= baselineScore || best[0, 0] == 0)
+            {
+                return false;
+            }
+
+            var alignedPairs = new List<(int OldOffset, int NewOffset, DiffPiece OldPiece, DiffPiece NewPiece)>();
+            int nextPair = 0;
+            for (int row = 0; row < rowCount && nextPair < pairCount; row++)
+            {
+                int pairScore = scores[row, nextPair] + best[row + 1, nextPair + 1];
+                if (pairScore < best[row + 1, nextPair])
+                {
+                    continue;
+                }
+
+                int oldOffset = hasExtraOld ? row : nextPair;
+                int newOffset = hasExtraOld ? nextPair : row;
+                var candidate = candidates[oldOffset, newOffset];
+                alignedPairs.Add((oldOffset, newOffset, candidate.OldPiece, candidate.NewPiece));
+                nextPair++;
+            }
+
+            if (alignedPairs.Count != pairCount)
+            {
+                return false;
+            }
+
+            int oldCursor = 0;
+            int newCursor = 0;
+            foreach (var pair in alignedPairs)
+            {
+                while (oldCursor < pair.OldOffset)
+                {
+                    oldPieces.Add(new DiffPiece(diffResult.PiecesOld[diffBlock.DeleteStartA + oldCursor], ChangeType.Deleted, aPos + 1));
+                    newPieces.Add(new DiffPiece());
+                    oldCursor++;
+                    aPos++;
+                }
+
+                while (newCursor < pair.NewOffset)
+                {
+                    newPieces.Add(new DiffPiece(diffResult.PiecesNew[diffBlock.InsertStartB + newCursor], ChangeType.Inserted, bPos + 1));
+                    oldPieces.Add(new DiffPiece());
+                    newCursor++;
+                    bPos++;
+                }
+
+                oldPieces.Add(pair.OldPiece);
+                newPieces.Add(pair.NewPiece);
+                oldCursor++;
+                newCursor++;
+                aPos++;
+                bPos++;
+            }
+
+            while (oldCursor < deleteCount)
+            {
+                oldPieces.Add(new DiffPiece(diffResult.PiecesOld[diffBlock.DeleteStartA + oldCursor], ChangeType.Deleted, aPos + 1));
+                newPieces.Add(new DiffPiece());
+                oldCursor++;
+                aPos++;
+            }
+
+            while (newCursor < insertCount)
+            {
+                newPieces.Add(new DiffPiece(diffResult.PiecesNew[diffBlock.InsertStartB + newCursor], ChangeType.Inserted, bPos + 1));
+                oldPieces.Add(new DiffPiece());
+                newCursor++;
+                bPos++;
+            }
+
+            return true;
         }
     }
 }

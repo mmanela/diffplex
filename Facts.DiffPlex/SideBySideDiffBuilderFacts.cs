@@ -334,6 +334,21 @@ namespace Facts.DiffPlex
             }
 
             [Fact]
+            public void Will_align_modified_line_after_deleted_line_with_its_closest_match()
+            {
+                var model = SideBySideDiffBuilder.Diff(
+                    "This is line 1\nThis is line 2\nThis is line 3\nThis is line 4",
+                    "This is line 1\nThis is line 3 With Modification\nThis is line 4");
+
+                Assert.Equal(ChangeType.Deleted, model.OldText.Lines[1].Type);
+                Assert.Equal(ChangeType.Imaginary, model.NewText.Lines[1].Type);
+                Assert.Equal(ChangeType.Modified, model.OldText.Lines[2].Type);
+                Assert.Equal(ChangeType.Modified, model.NewText.Lines[2].Type);
+                Assert.Equal(ChangeType.Unchanged, model.OldText.Lines[3].Type);
+                Assert.Equal(ChangeType.Unchanged, model.NewText.Lines[3].Type);
+            }
+
+            [Fact]
             public void Will_ignore_whitespace_by_default_1()
             {
                 string textOld = "1\n 2\n3 \n 4 \n5";

@@ -755,5 +755,86 @@ public bool IsValid(string input)
                 Assert.NotNull(mergeResult);
             }
         }
+
+        public class OverlappingChanges : ThreeWayDifferFacts
+        {
+            private ThreeWayMergeResult Merge(string baseText, string oldText, string newText)
+            {
+                return _differ.CreateMerge(baseText, oldText, newText, false, false, new LineChunker());
+            }
+
+            private static string TextOf(ThreeWayMergeResult result)
+            {
+                return string.Join("\n", result.MergedPieces);
+            }
+
+            [Fact]
+            public void Will_report_conflict_if_overlapping_changes_start_at_different_lines()
+            {
+                var result = Merge("1\n2\n3\n4\n5", "1\nold2\nold3\nold4\n5", "1\n2\nnew3\n4\n5");
+
+                Assert.False(result.IsSuccessful);
+                var conflict = Assert.Single(result.ConflictBlocks);
+                Assert.Equal(new[] { "2", "3", "4" }, conflict.BasePieces);
+                Assert.Equal(new[] { "old2", "old3", "old4" }, conflict.OldPieces);
+                Assert.Equal(new[] { "2", "new3", "4" }, conflict.NewPieces);
+            }
+
+            [Fact]
+            public void Will_report_conflict_if_changes_at_same_line_have_different_lengths()
+            {
+                var result = Merge("1\n2\n3\n4\n5", "1\nold2\n3\n4\n5", "1\nnew2\nnew3\n4\n5");
+
+                Assert.False(result.IsSuccessful);
+                var conflict = Assert.Single(result.ConflictBlocks);
+                Assert.Equal(new[] { "2", "3" }, conflict.BasePieces);
+                Assert.Equal(new[] { "old2", "3" }, conflict.OldPieces);
+                Assert.Equal(new[] { "new2", "new3" }, conflict.NewPieces);
+                Assert.Equal("5", result.MergedPieces.Last());
+            }
+
+            [Fact]
+            public void Will_join_all_changes_that_overlap_one_change_of_other_side()
+            {
+                var result = Merge("1\n2\n3\n4\n5\n6", "old1\nold2\nold3\nold4\nold5\n6", "1\nnew2\n3\nnew4\n5\n6");
+
+                var conflict = Assert.Single(result.ConflictBlocks);
+                Assert.Equal(new[] { "1", "new2", "3", "new4", "5" }, conflict.NewPieces);
+            }
+
+            [Fact]
+            public void Will_keep_changes_after_overlapping_changes()
+            {
+                var result = Merge(
+                    "1\n2\n3\n4\n5\n6\n7\n8\n9",
+                    "1\nold2\nold3\n4\n5\n6\nold7\n8\n9",
+                    "1\n2\nnew3\n4\nnew5\n6\n7\n8\nnew9");
+
+                Assert.Single(result.ConflictBlocks);
+                Assert.Equal(new[] { "4", "new5", "6", "old7", "8", "new9" },
+                    result.MergedPieces.Skip(result.MergedPieces.Count - 6));
+            }
+
+            [Fact]
+            public void Will_keep_lines_added_at_end_if_other_side_changes_last_line()
+            {
+                var result = Merge("1\n2", "1\n2\nold3", "1\nnew2");
+
+                Assert.True(result.IsSuccessful);
+                Assert.Equal("1\nnew2\nold3", TextOf(result));
+            }
+
+            [Theory]
+            [InlineData("", "1\n2")]
+            [InlineData("1\n2", "")]
+            [InlineData("1\n2", "1\n2\n3")]
+            [InlineData("1\n2\n3", "1")]
+            public void Will_return_changed_text_if_other_side_is_unchanged(string baseText, string changedText)
+            {
+                Assert.Equal(changedText, TextOf(Merge(baseText, changedText, baseText)));
+                Assert.Equal(changedText, TextOf(Merge(baseText, baseText, changedText)));
+                Assert.Equal(changedText, TextOf(Merge(baseText, changedText, changedText)));
+            }
+        }
     }
 }

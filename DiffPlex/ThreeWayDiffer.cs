@@ -22,13 +22,14 @@ namespace DiffPlex
             if (newText == null) throw new ArgumentNullException(nameof(newText));
             if (chunker == null) throw new ArgumentNullException(nameof(chunker));
 
-            var basePieces = chunker.Chunk(baseText);
-            var oldPieces = chunker.Chunk(oldText);
-            var newPieces = chunker.Chunk(newText);
-
             // Create two-way diffs: base->old and base->new
             var baseToOld = _differ.CreateDiffs(baseText, oldText, ignoreWhiteSpace, ignoreCase, chunker);
             var baseToNew = _differ.CreateDiffs(baseText, newText, ignoreWhiteSpace, ignoreCase, chunker);
+
+            // The block positions refer to these pieces (an empty text has none, unlike chunker.Chunk(""))
+            var basePieces = baseToOld.PiecesOld;
+            var oldPieces = baseToOld.PiecesNew;
+            var newPieces = baseToNew.PiecesNew;
 
             var threeWayBlocks = CreateThreeWayDiffBlocks(basePieces, oldPieces, newPieces,
             baseToOld, baseToNew, ignoreWhiteSpace, ignoreCase);
@@ -156,7 +157,7 @@ namespace DiffPlex
             var oldBlockIndex = 0;
             var newBlockIndex = 0;
 
-            while (baseIndex < basePieces.Count)
+            while (oldBlockIndex < baseToOld.DiffBlocks.Count || newBlockIndex < baseToNew.DiffBlocks.Count)
             {
                 var nextOldChange = oldBlockIndex < baseToOld.DiffBlocks.Count
                     ? baseToOld.DiffBlocks[oldBlockIndex].DeleteStartA : int.MaxValue;
@@ -165,7 +166,7 @@ namespace DiffPlex
                 var nextChange = Math.Min(nextOldChange, nextNewChange);
 
                 // Add unchanged section before next change
-                if (baseIndex < nextChange && nextChange != int.MaxValue)
+                if (baseIndex < nextChange)
                 {
                     var unchangedCount = nextChange - baseIndex;
                     blocks.Add(new ThreeWayDiffBlock(baseIndex, unchangedCount, oldIndex, unchangedCount,
@@ -176,83 +177,92 @@ namespace DiffPlex
                     newIndex += unchangedCount;
                 }
 
-                // Process changes at the same base position
-                if (baseIndex == nextOldChange && baseIndex == nextNewChange)
+                // Changes of the two sides that overlap in base belong to the same block, even when they
+                // start at different lines. Each change can make the block longer, so repeat until
+                // neither side has another change inside it.
+                var baseEnd = baseIndex;
+                var oldLengthChange = 0;
+                var newLengthChange = 0;
+                var isOldChanged = false;
+                var isNewChanged = false;
+                bool addedOld, addedNew;
+                do
                 {
-                    // Both have changes at same position
-                    var oldBlock = baseToOld.DiffBlocks[oldBlockIndex];
-                    var newBlock = baseToNew.DiffBlocks[newBlockIndex];
+                    addedOld = AddOverlappingChanges(baseToOld.DiffBlocks, ref oldBlockIndex, baseIndex,
+                        ref baseEnd, ref oldLengthChange);
+                    addedNew = AddOverlappingChanges(baseToNew.DiffBlocks, ref newBlockIndex, baseIndex,
+                        ref baseEnd, ref newLengthChange);
+                    isOldChanged |= addedOld;
+                    isNewChanged |= addedNew;
+                } while (addedOld || addedNew);
 
-                    var changeType = DetermineChangeType(basePieces, oldPieces, newPieces,
-                        oldBlock, newBlock, ignoreWhiteSpace, ignoreCase);
+                var baseCount = baseEnd - baseIndex;
+                var oldCount = baseCount + oldLengthChange;
+                var newCount = baseCount + newLengthChange;
 
-                    blocks.Add(new ThreeWayDiffBlock(baseIndex, oldBlock.DeleteCountA,
-                        oldIndex, oldBlock.InsertCountB,
-                        newIndex, newBlock.InsertCountB, changeType));
-
-                    baseIndex += oldBlock.DeleteCountA;
-                    oldIndex += oldBlock.InsertCountB;
-                    newIndex += newBlock.InsertCountB;
-
-                    oldBlockIndex++;
-                    newBlockIndex++;
-                }
-                else if (baseIndex == nextOldChange)
+                ThreeWayChangeType changeType;
+                if (isOldChanged && isNewChanged)
                 {
-                    // Only old has change
-                    var oldBlock = baseToOld.DiffBlocks[oldBlockIndex];
-                    blocks.Add(new ThreeWayDiffBlock(baseIndex, oldBlock.DeleteCountA,
-                        oldIndex, oldBlock.InsertCountB,
-                        newIndex, oldBlock.DeleteCountA, ThreeWayChangeType.OldOnly));
-
-                    baseIndex += oldBlock.DeleteCountA;
-                    oldIndex += oldBlock.InsertCountB;
-                    newIndex += oldBlock.DeleteCountA;
-
-                    oldBlockIndex++;
-                }
-                else if (baseIndex == nextNewChange)
-                {
-                    // Only new has change
-                    var newBlock = baseToNew.DiffBlocks[newBlockIndex];
-                    blocks.Add(new ThreeWayDiffBlock(baseIndex, newBlock.DeleteCountA,
-                        oldIndex, newBlock.DeleteCountA,
-                        newIndex, newBlock.InsertCountB, ThreeWayChangeType.NewOnly));
-
-                    baseIndex += newBlock.DeleteCountA;
-                    oldIndex += newBlock.DeleteCountA;
-                    newIndex += newBlock.InsertCountB;
-
-                    newBlockIndex++;
+                    changeType = DetermineChangeType(oldPieces, oldIndex, oldCount,
+                        newPieces, newIndex, newCount, ignoreWhiteSpace, ignoreCase);
                 }
                 else
                 {
-                    // No more changes, add remaining as unchanged
-                    var remainingCount = basePieces.Count - baseIndex;
-                    if (remainingCount > 0)
-                    {
-                        blocks.Add(new ThreeWayDiffBlock(baseIndex, remainingCount, oldIndex, remainingCount,
-                            newIndex, remainingCount, ThreeWayChangeType.Unchanged));
-                    }
-                    break;
+                    changeType = isOldChanged ? ThreeWayChangeType.OldOnly : ThreeWayChangeType.NewOnly;
                 }
+
+                blocks.Add(new ThreeWayDiffBlock(baseIndex, baseCount, oldIndex, oldCount,
+                    newIndex, newCount, changeType));
+
+                baseIndex += baseCount;
+                oldIndex += oldCount;
+                newIndex += newCount;
+            }
+
+            // No more changes, add remaining as unchanged
+            var remainingCount = basePieces.Count - baseIndex;
+            if (remainingCount > 0)
+            {
+                blocks.Add(new ThreeWayDiffBlock(baseIndex, remainingCount, oldIndex, remainingCount,
+                    newIndex, remainingCount, ThreeWayChangeType.Unchanged));
             }
 
             return blocks;
         }
 
-        private ThreeWayChangeType DetermineChangeType(IReadOnlyList<string> basePieces,
-            IReadOnlyList<string> oldPieces, IReadOnlyList<string> newPieces,
-            DiffBlock oldBlock, DiffBlock newBlock, bool ignoreWhiteSpace, bool ignoreCase)
+        /// <summary>
+        /// Moves past the changes of one side that start at <paramref name="baseStart"/> or before
+        /// <paramref name="baseEnd"/>, and extends <paramref name="baseEnd"/> to cover them.
+        /// </summary>
+        /// <returns>True if there was at least one such change</returns>
+        private static bool AddOverlappingChanges(IList<DiffBlock> diffBlocks, ref int blockIndex, int baseStart,
+            ref int baseEnd, ref int lengthChange)
         {
-            if (oldBlock == null || newBlock == null)
+            var added = false;
+
+            while (blockIndex < diffBlocks.Count)
             {
-                return ThreeWayChangeType.Conflict;
+                var block = diffBlocks[blockIndex];
+                if (block.DeleteStartA != baseStart && block.DeleteStartA >= baseEnd)
+                {
+                    break;
+                }
+
+                baseEnd = Math.Max(baseEnd, block.DeleteStartA + block.DeleteCountA);
+                lengthChange += block.InsertCountB - block.DeleteCountA;
+                blockIndex++;
+                added = true;
             }
 
+            return added;
+        }
+
+        private ThreeWayChangeType DetermineChangeType(IReadOnlyList<string> oldPieces, int oldStart, int oldCount,
+            IReadOnlyList<string> newPieces, int newStart, int newCount, bool ignoreWhiteSpace, bool ignoreCase)
+        {
             // Extract the changed content
-            var oldContent = oldPieces.Skip(oldBlock.InsertStartB).Take(oldBlock.InsertCountB).ToList();
-            var newContent = newPieces.Skip(newBlock.InsertStartB).Take(newBlock.InsertCountB).ToList();
+            var oldContent = oldPieces.Skip(oldStart).Take(oldCount).ToList();
+            var newContent = newPieces.Skip(newStart).Take(newCount).ToList();
 
             // Compare the changes
             var comparer = CreateStringComparer(ignoreWhiteSpace, ignoreCase);
